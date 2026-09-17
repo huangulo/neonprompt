@@ -18,9 +18,10 @@ let dataDir = '';
 
 /**
  * Start one server for the whole test file (node:test runs files serially in
- * one process). Returns { baseUrl }.
+ * one process). Accepts options: { trustProxy } (default '0') so a test can
+ * boot the server in the proxied shape production uses.
  */
-async function startServer() {
+async function startServer(options = {}) {
     if (server) return { baseUrl };
 
     dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'neonprompt-test-'));
@@ -35,7 +36,7 @@ async function startServer() {
             DATA_DIR: dataDir,
             // Tests run over plain HTTP on localhost.
             COOKIE_SECURE: 'false',
-            TRUST_PROXY: '0'
+            TRUST_PROXY: options.trustProxy !== undefined ? String(options.trustProxy) : '0'
         },
         stdio: ['ignore', 'pipe', 'pipe']
     });

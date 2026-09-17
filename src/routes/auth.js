@@ -7,6 +7,7 @@ const {
     clearSessionCookie,
     SESSION_COOKIE_MAX_AGE
 } = require('../middleware/session.js');
+const { authRateLimit } = require('../middleware/rateLimit.js');
 
 const router = express.Router();
 
@@ -24,81 +25,6 @@ function issueSession(res, user) {
     );
     setSessionCookie(res, token);
     return token;
-}
-
-// ---------------------------------------------------------------------------
-// Lightweight fixed-window rate limiter for the public auth endpoints.
-// Keys on the real client IP (requires TRUST_PROXY to match the proxy
-// topology) and, for login, on the attempted username (per-account backoff).
-// No per-IP store ever grows beyond one bucket per key, so an IP trying
-// thousands of distinct usernames is still bounded: distinct usernames
-// consume one bucket each and are capped by the per-IP limit.
-// ---------------------------------------------------------------------------
-const ipBuckets = new Map();
-const accountBuckets = new Map();
-
-function pruneBuckets(buckets, now) {
-    for (const [key, bucket] of buckets) {
-        if (bucket.resetAt < now) {
-            buckets.delete(key);
-        }
-    }
-}
-
-function trackAttempt(buckets, key, now, windowMs, max) {
-    let bucket = buckets.get(key);
-    if (!bucket || bucket.resetAt < now) {
-        bucket = { count: 0, resetAt: now + windowMs };
-        buckets.set(key, bucket);
-    }
-    bucket.count += 1;
-    const remaining = bucket.count >= max ? 0 : max - bucket.count;
-    const retryAfter = Math.max(1, Math.ceil((bucket.resetAt - now) / 1000));
-    return { allowed: bucket.count <= max, remaining, retryAfter };
-}
-
-// 8 attempts per 15 minutes per IP and per username, tracking one window.
-const IP_LIMIT = 8;
-const IP_WINDOW_MS = 15 * 60 * 1000;
-const ACCOUNT_LIMIT = 8;
-const ACCOUNT_WINDOW_MS = 15 * 60 * 1000;
-
-function authRateLimit(req, res, next) {
-    const now = Date.now();
-    pruneBuckets(ipBuckets, now);
-    pruneBuckets(accountBuckets, now);
-
-    const ip = req.ip || req.socket.remoteAddress || 'unknown';
-    const username = (req.body && req.body.username) || '';
-
-    const ipResult = trackAttempt(ipBuckets, `ip:${ip}`, now, IP_WINDOW_MS, IP_LIMIT);
-    if (!ipResult.allowed) {
-        res.set('Retry-After', String(ipResult.retryAfter));
-        return res.status(429).json({
-            success: false,
-            error: {
-                code: 'RATE_LIMITED',
-                message: 'Too many login attempts. Try again later'
-            }
-        });
-    }
-
-    if (username) {
-        const accountResult = trackAttempt(accountBuckets, `user:${username}`, now, ACCOUNT_WINDOW_MS, ACCOUNT_LIMIT);
-        if (!accountResult.allowed) {
-            res.set('Retry-After', String(accountResult.retryAfter));
-            return res.status(429).json({
-                success: false,
-                error: {
-                    code: 'RATE_LIMITED',
-                    message: 'Too many login attempts for this account. Try again later'
-                }
-            });
-        }
-    }
-
-    req._rate = { ip: ipResult, account: username ? undefined : undefined };
-    next();
 }
 
 /**

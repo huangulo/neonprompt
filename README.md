@@ -207,6 +207,7 @@ Environment variables in `.env`:
 | `JWT_SECRET` | Secret key for JWT token signing; server refuses to start without it | - | ✅ Yes |
 | `PORT` | HTTP server port | `3335` | No |
 | `TRUST_PROXY` | Hop count for `X-Forwarded-For` / `X-Forwarded-Proto` when behind a reverse proxy (e.g. Pangolin/Traefik). Leave unset with no proxy | `0` (none) | No |
+| `DEBUG_LOGIN_IP` | Set to `1` to log `req.ip` / `req.ips` / `X-Forwarded-For` on every login attempt (no credentials logged). Use it to verify `TRUST_PROXY` resolves the true client IP | unset | No |
 | `COOKIE_SECURE` | `Secure` flag on the session cookie. Keep `true` behind HTTPS; **plain-HTTP-only deployments must set `false`** or the login cookie is silently dropped and you can never log in | `true` | No |
 
 **Generate a strong `JWT_SECRET`:**
@@ -219,7 +220,46 @@ node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
 > proxy makes every request look like it comes from the proxy's IP, so all
 > users share one rate-limit bucket and Secure/CSRF origin checks misbehave.
 > Set `TRUST_PROXY=1` when a reverse proxy is in front, and leave it unset
-> otherwise.
+> otherwise. **Verify it:** set `DEBUG_LOGIN_IP=1`, log in once through the
+> proxy, and check the `login attempt ip=... ips=... xff=...` log line —
+> `req.ip` must be the real client IP. If it shows an internal hop
+> (tunnel/edge IP), increase `TRUST_PROXY` by one per untrusted hop that
+> appends to `X-Forwarded-For`.
+
+## Login rate limiting
+
+`POST /auth/login` and `POST /auth/setup` are rate limited: 8 attempts per 15
+minutes per client IP **and** per attempted username. The limiter keys on the
+client IP as resolved via `TRUST_PROXY` (so it works behind a reverse proxy)
+and emits standard headers on every response so enforcement is observable:
+
+- `RateLimit-Limit`, `RateLimit-Remaining`, `RateLimit-Reset` (RFC 9707)
+- `X-RateLimit-Limit`, `X-RateLimit-Remaining`, `X-RateLimit-Reset` (legacy aliases)
+- `Retry-After` (seconds) on the `429` response
+
+Check it from outside (through your real proxy chain):
+
+```bash
+for i in $(seq 1 9); do
+  curl -s -o /dev/null -w "attempt $i: %{http_code}\n" \
+    -X POST https://your-host/api/v1/auth/login \
+    -H 'Content-Type: application/json' \
+    -d '{"username":"admin","password":"wrong"}'
+done
+# attempts 1-8: 401, attempt 9: 429 with Retry-After
+```
+
+> **If you never get a 429 through the public URL:** a plain-text `401
+> Unauthorized` (no JSON body, no `X-Powered-By` header, and also returned for
+> public routes like `/health`) means an access-control layer in front of the
+> app (e.g. Pangolin site auth) is answering before NeonPrompt sees the
+> request. The app-side limiter cannot engage on requests that never reach the
+> app — allow `/api/v1/auth/login` (or the app generally) through the proxy's
+> auth, then re-run the loop above.
+
+Buckets are in-memory per process. Run a single PM2 fork (no cluster mode /
+`-i N`) — with multiple workers, each worker keeps its own buckets and the
+effective limit multiplies by the worker count.
 
 ## Docker
 

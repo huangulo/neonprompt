@@ -4,7 +4,7 @@ const { startServer, stopServer, createClient } = require('./helpers.js');
 
 const USER = { username: 'hugo', password: 'correct-horse-battery' };
 
-test('Cookie session auth + agent permission model + rate limiting', async (t) => {
+test('Cookie session auth + agent permission model', async (t) => {
     const { baseUrl } = await startServer();
     t.after(stopServer);
 
@@ -61,17 +61,9 @@ test('Cookie session auth + agent permission model + rate limiting', async (t) =
         assert.strictEqual(after.status, 401);
     });
 
-    await t.test('rapid repeated bad logins hit the rate limit (429)', async () => {
-        const client = createClient();
-        let last = 0;
-        for (let i = 0; i < 10; i++) {
-            const r = await client.request('POST', '/api/v1/auth/login', {
-                username: USER.username, password: 'definitely-wrong'
-            });
-            last = r.status;
-        }
-        assert.strictEqual(last, 429, '9th+ attempt within the window must be limited');
-    });
+    // Rate-limit enforcement in the proxied production shape (X-Forwarded-For,
+    // RateLimit headers, per-account backoff) is covered by
+    // tests/test-rate-limit.js.
 
     let agentKey;
     let projectId;
