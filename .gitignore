@@ -8,3 +8,7 @@ tasks.db
 progress-*.txt
 sessions.db
 data/
+
+# Personal notes (host/infra details, old credential literals) — keep local only
+PROJECT.md
+projectdashboard-architecture.md
