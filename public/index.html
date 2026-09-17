@@ -56,14 +56,13 @@
         </div>
     </div>
     <script>
-        if (!localStorage.getItem('token')) {
-            window.location.href = '/login.html';
-        }
+        // The session JWT lives in an httpOnly cookie; any authenticated API
+        // request will try it. No token is ever stored in localStorage or
+        // sessionStorage, so page reloads and reboots keep the session
+        // (the cookie itself is persistent, maxAge 30 days).
         function authHeaders() {
-            const token = localStorage.getItem('token');
             return {
-                'Content-Type': 'application/json',
-                'Authorization': 'Bearer ' + token
+                'Content-Type': 'application/json'
             };
         }
         let currentProjectId = null;
@@ -76,22 +75,31 @@
                 if (!result) return;
                 const agents = result;
                 const statusBar = document.getElementById('agent-status-bar');
+                statusBar.replaceChildren();
                 if (agents.length === 0) {
-                    statusBar.innerHTML = '';
                     return;
                 }
-                statusBar.innerHTML = agents.map(a => {
+                for (const a of agents) {
                     const statusColor = a.status === 'working' ? '#00ffc8' : (a.status === 'error' ? '#ff3366' : '#6b7280');
                     const statusGlow = a.status === 'working' ? 'box-shadow: 0 0 8px #00ffc8' : (a.status === 'error' ? 'box-shadow: 0 0 8px #ff3366' : '');
-                    const workingInfo = a.current_task_title ? `<span class="agent-working-on">${a.current_task_title}</span>` : '';
-                    return `
-                        <div class="agent-status-item" style="--status-color: ${statusColor}; ${statusGlow}">
-                            <span class="agent-dot"></span>
-                            <span class="agent-label">${a.agent_label}</span>
-                            ${workingInfo}
-                        </div>
-                    `;
-                }).join('');
+                    const item = document.createElement('div');
+                    item.className = 'agent-status-item';
+                    item.style.setProperty('--status-color', statusColor);
+                    item.style.cssText = statusGlow;
+                    const dot = document.createElement('span');
+                    dot.className = 'agent-dot';
+                    const label = document.createElement('span');
+                    label.className = 'agent-label';
+                    label.textContent = a.agent_label == null ? '' : a.agent_label;
+                    item.append(dot, label);
+                    if (a.current_task_title) {
+                        const workingInfo = document.createElement('span');
+                        workingInfo.className = 'agent-working-on';
+                        workingInfo.textContent = a.current_task_title;
+                        item.appendChild(workingInfo);
+                    }
+                    statusBar.appendChild(item);
+                }
             } catch (err) {
                 console.error('Failed to load agents:', err);
             }
@@ -101,12 +109,11 @@
         agentInterval = setInterval(loadAgents, 30000);
 
         async function fetchSafe(url, options = {}) {
-            options.credentials = "include";
+            options.credentials = "same-origin";
             options.headers = { ...authHeaders(), ...(options.headers || {}) };
             try {
                 const res = await fetch(url, options);
                 if (res.status === 401) {
-                    localStorage.removeItem('token');
                     window.location.href = '/login.html';
                     return null;
                 }
@@ -131,10 +138,24 @@
             if (!result) return;
             const projects = result;
             const list = document.getElementById('project-list');
-            list.innerHTML = projects.map(p => {
-                const safeName = p.name.replace(/'/g, "\\'");
-                return `<li class="${p.id === currentProjectId ? 'active' : ''}" data-project-id="${p.id}" data-project-name="${safeName}"><span>${p.name.toUpperCase()}</span><button class="del-btn" data-action="delete" title="Delete Project">×</button></li>`;
-            }).join('');
+            list.replaceChildren();
+            for (const p of projects) {
+                const li = document.createElement('li');
+                li.dataset.projectId = p.id;
+                li.dataset.projectName = p.name == null ? '' : p.name;
+                if (p.id === currentProjectId) {
+                    li.classList.add('active');
+                }
+                const nameSpan = document.createElement('span');
+                nameSpan.textContent = (p.name || '').toUpperCase();
+                const delBtn = document.createElement('button');
+                delBtn.className = 'del-btn';
+                delBtn.dataset.action = 'delete';
+                delBtn.title = 'Delete Project';
+                delBtn.textContent = '×';
+                li.append(nameSpan, delBtn);
+                list.appendChild(li);
+            }
         }
 
         function getPriorityClass(priority) {
@@ -198,83 +219,145 @@
             const tasks = await fetchSafe(API + '/tasks/project/' + currentProjectId);
             if (!tasks) return;
             const list = document.getElementById('task-list');
-            list.innerHTML = tasks.map(t => {
+            list.replaceChildren();
+            for (const t of tasks) {
                 const statusClass = getTaskStatusClass(t.status);
                 const statusLabel = getStatusLabel(t.status);
                 const priorityClass = getPriorityClass(t.priority);
                 const priorityLabel = getPriorityLabel(t.priority);
-                const assignedHtml = t.assigned_to ? '<span class="assigned-to">@' + t.assigned_to + '</span>' : '';
+                const statusStyles = getStatusBadgeStyle(t.status);
 
-                // Progress bar
-                const progressHtml = t.progress > 0 ? `
-                    <div class="progress-container">
-                        <div class="progress-bar" style="width: ${t.progress}%"></div>
-                    </div>
-                    <span class="progress-text">${t.progress}%</span>
-                ` : '';
+                const item = document.createElement('div');
+                item.className = 'task-item ' + statusClass;
+                item.dataset.taskId = t.id;
 
-                // Model/token info
-                const modelInfoHtml = t.model_used ? `
-                    <div class="model-info">
-                        🤖 ${t.model_used} · ${formatTokens(t.tokens_in)} in · ${formatTokens(t.tokens_out)} out
-                    </div>
-                ` : '';
+                const header = document.createElement('div');
+                header.className = 'task-header';
 
-                // Prompt section
-                const promptHtml = t.prompt ? `
-                    <div class="prompt-section">
-                        <div class="section-header">PROMPT</div>
-                        <div class="code-block">${escapeHtml(t.prompt)}</div>
-                    </div>
-                ` : '';
+                const dropdownBtn = document.createElement('button');
+                dropdownBtn.className = 'status-dropdown-btn';
+                dropdownBtn.onclick = (e) => { e.stopPropagation(); toggleTaskDropdown(t.id); };
+                const statusBadge = document.createElement('span');
+                statusBadge.className = 'status-badge';
+                statusBadge.style.cssText = statusStyles;
+                statusBadge.textContent = statusLabel;
+                dropdownBtn.appendChild(statusBadge);
+                header.appendChild(dropdownBtn);
 
-                // Output section (always shown, editable)
-                const outputHtml = `
-                    <div class="output-section">
-                        <div class="section-header">OUTPUT</div>
-                        <textarea class="output-textarea" id="output-textarea-${t.id}">${escapeHtml(t.output || '')}</textarea>
-                        <button class="save-output-btn" onclick="saveOutput(${t.id}); event.stopPropagation();">SAVE OUTPUT</button>
-                    </div>
-                `;
+                const dropdown = document.createElement('div');
+                dropdown.className = 'status-dropdown';
+                dropdown.id = 'dropdown-' + t.id;
+                dropdown.style.display = 'none';
+                const statusOptions = [
+                    { value: 'drafted', label: 'DRAFTED', color: '#7b61ff' },
+                    { value: 'todo', label: 'TODO', color: '#6b7280' },
+                    { value: 'in_progress', label: 'IN PROGRESS', color: '#00ffc8' },
+                    { value: 'done', label: 'DONE', color: '#00ffc8' },
+                    { value: 'blocked', label: 'BLOCKED', color: '#ff3366' },
+                    { value: 'needs_revision', label: 'NEEDS REVISION', color: '#ff9f1c' }
+                ];
+                for (const opt of statusOptions) {
+                    const optDiv = document.createElement('div');
+                    optDiv.className = 'status-option' + (t.status === opt.value ? ' selected' : '');
+                    optDiv.dataset.status = opt.value;
+                    optDiv.style.color = opt.color;
+                    optDiv.textContent = opt.label;
+                    optDiv.onclick = (e) => { e.stopPropagation(); changeTaskStatus(t.id, opt.value); };
+                    dropdown.appendChild(optDiv);
+                }
+                header.appendChild(dropdown);
 
-                // Blocked reason
-                const blockedHtml = t.status === 'blocked' && t.blocked_reason ? `
-                    <div class="blocked-reason">⛔ ${t.blocked_reason}</div>
-                ` : '';
+                const actions = document.createElement('div');
+                actions.className = 'task-actions';
+                const delBtn = document.createElement('button');
+                delBtn.className = 'del-btn';
+                delBtn.title = 'Delete Task';
+                delBtn.textContent = '×';
+                delBtn.onclick = (e) => { e.stopPropagation(); deleteTask(t.id); };
+                actions.appendChild(delBtn);
+                header.appendChild(actions);
+                item.appendChild(header);
 
-                return `
-                    <div class="task-item ${statusClass}" data-task-id="${t.id}">
-                        <div class="task-header">
-                            <button class="status-dropdown-btn" onclick="toggleTaskDropdown(${t.id})">
-                                <span class="status-badge" style="${getStatusBadgeStyle(t.status)}">${statusLabel}</span>
-                            </button>
-                            <div class="status-dropdown" id="dropdown-${t.id}" style="display: none;">
-                                <div class="status-option ${t.status === 'drafted' ? 'selected' : ''}" data-status="drafted" style="color: #7b61ff;">DRAFTED</div>
-                                <div class="status-option ${t.status === 'todo' ? 'selected' : ''}" data-status="todo" style="color: #6b7280;">TODO</div>
-                                <div class="status-option ${t.status === 'in_progress' ? 'selected' : ''}" data-status="in_progress" style="color: #00ffc8;">IN PROGRESS</div>
-                                <div class="status-option ${t.status === 'done' ? 'selected' : ''}" data-status="done" style="color: #00ffc8;">DONE</div>
-                                <div class="status-option ${t.status === 'blocked' ? 'selected' : ''}" data-status="blocked" style="color: #ff3366;">BLOCKED</div>
-                                <div class="status-option ${t.status === 'needs_revision' ? 'selected' : ''}" data-status="needs_revision" style="color: #ff9f1c;">NEEDS REVISION</div>
-                            </div>
-                            <div class="task-actions">
-                                <button class="del-btn" onclick="deleteTask(${t.id})" title="Delete Task">×</button>
-                            </div>
-                        </div>
-                        <div class="task-title-row">
-                            <span class="priority-badge ${priorityClass}">${priorityLabel}</span>
-                            <span>${t.title}</span>
-                            ${assignedHtml}
-                        </div>
-                        <div class="task-expanded">
-                            ${promptHtml}
-                            ${outputHtml}
-                            ${progressHtml}
-                            ${modelInfoHtml}
-                            ${blockedHtml}
-                        </div>
-                    </div>
-                `;
-            }).join('');
+                const titleRow = document.createElement('div');
+                titleRow.className = 'task-title-row';
+                const priorityBadge = document.createElement('span');
+                priorityBadge.className = 'priority-badge ' + priorityClass;
+                priorityBadge.textContent = priorityLabel;
+                titleRow.appendChild(priorityBadge);
+                const titleSpan = document.createElement('span');
+                titleSpan.textContent = t.title == null ? '' : t.title;
+                titleRow.appendChild(titleSpan);
+                if (t.assigned_to) {
+                    const assignedSpan = document.createElement('span');
+                    assignedSpan.className = 'assigned-to';
+                    assignedSpan.textContent = '@' + t.assigned_to;
+                    titleRow.appendChild(assignedSpan);
+                }
+                item.appendChild(titleRow);
+
+                const expanded = document.createElement('div');
+                expanded.className = 'task-expanded';
+
+                if (t.prompt) {
+                    const promptSection = document.createElement('div');
+                    promptSection.className = 'prompt-section';
+                    const promptHeader = document.createElement('div');
+                    promptHeader.className = 'section-header';
+                    promptHeader.textContent = 'PROMPT';
+                    const promptCode = document.createElement('div');
+                    promptCode.className = 'code-block';
+                    promptCode.textContent = t.prompt;
+                    promptSection.append(promptHeader, promptCode);
+                    expanded.appendChild(promptSection);
+                }
+
+                const outputSection = document.createElement('div');
+                outputSection.className = 'output-section';
+                const outputHeader = document.createElement('div');
+                outputHeader.className = 'section-header';
+                outputHeader.textContent = 'OUTPUT';
+                const outputTextarea = document.createElement('textarea');
+                outputTextarea.className = 'output-textarea';
+                outputTextarea.id = 'output-textarea-' + t.id;
+                outputTextarea.value = t.output || '';
+                const saveBtn = document.createElement('button');
+                saveBtn.className = 'save-output-btn';
+                saveBtn.textContent = 'SAVE OUTPUT';
+                saveBtn.onclick = (e) => { e.stopPropagation(); saveOutput(t.id); };
+                outputSection.append(outputHeader, outputTextarea, saveBtn);
+                expanded.appendChild(outputSection);
+
+                if (t.progress > 0) {
+                    const progressContainer = document.createElement('div');
+                    progressContainer.className = 'progress-container';
+                    const progressBar = document.createElement('div');
+                    progressBar.className = 'progress-bar';
+                    progressBar.style.width = t.progress + '%';
+                    progressContainer.appendChild(progressBar);
+                    const progressText = document.createElement('span');
+                    progressText.className = 'progress-text';
+                    progressText.textContent = t.progress + '%';
+                    expanded.append(progressContainer, progressText);
+                }
+
+                if (t.model_used) {
+                    const modelInfo = document.createElement('div');
+                    modelInfo.className = 'model-info';
+                    modelInfo.textContent = '🤖 ' + t.model_used +
+                        ' · ' + formatTokens(t.tokens_in) + ' in · ' + formatTokens(t.tokens_out) + ' out';
+                    expanded.appendChild(modelInfo);
+                }
+
+                if (t.status === 'blocked' && t.blocked_reason) {
+                    const blockedDiv = document.createElement('div');
+                    blockedDiv.className = 'blocked-reason';
+                    blockedDiv.textContent = '⛔ ' + t.blocked_reason;
+                    expanded.appendChild(blockedDiv);
+                }
+
+                item.appendChild(expanded);
+                list.appendChild(item);
+            }
         }
 
         async function createTask() {
@@ -323,11 +406,12 @@
             loadProjects();
         }
 
-        async function deleteProject(id, e) {
-            e.stopPropagation();
+        async function deleteProject(id) {
             if (!confirm("Delete project and all its tasks?")) return;
             await fetchSafe(API + "/projects/" + id, { method: "DELETE" });
-            currentProject = null;
+            currentProjectId = null;
+            document.getElementById('current-project-title').textContent = 'SELECT A PROJECT';
+            document.getElementById('task-container').style.display = 'none';
             loadProjects();
         }
         async function deleteTask(id) {
@@ -370,10 +454,15 @@
             btn.style.display = 'block';
         }
 
-        function handleLogout(event) {
+        async function handleLogout(event) {
             event.preventDefault();
             if (agentInterval) clearInterval(agentInterval);
-            localStorage.removeItem('token');
+            // Clear the httpOnly session cookie server-side, then bounce.
+            try {
+                await fetch(API + '/auth/logout', { method: 'POST', credentials: 'same-origin' });
+            } catch (err) {
+                // Session cookie still clears on expiry; proceed to login.
+            }
             window.location.href = '/login.html';
         }
 
@@ -388,9 +477,9 @@
             const projectId = li.dataset.projectId;
             const projectName = li.dataset.projectName;
 
-            if (e.target.classList.contains('del-btn') || e.target.dataset.action === 'delete') {
+            if (e.target.closest('.del-btn') || e.target.dataset.action === 'delete') {
                 e.stopPropagation();
-                deleteProject(projectId, e);
+                deleteProject(projectId);
                 return;
             }
 
@@ -402,12 +491,6 @@
                 document.querySelectorAll('.status-dropdown').forEach(d => d.style.display = 'none');
             }
         });
-
-        function escapeHtml(text) {
-            const div = document.createElement('div');
-            div.textContent = text;
-            return div.innerHTML;
-        }
 
         async function saveOutput(taskId) {
             const textarea = document.getElementById('output-textarea-' + taskId);

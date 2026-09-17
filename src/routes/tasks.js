@@ -1,7 +1,36 @@
 const express = require('express');
-const { authenticateAny } = require('../middleware/auth.js');
+const { authenticateAny, requireHumanForMutations } = require('../middleware/auth.js');
 const { logActivity } = require('../middleware/logger.js');
 const db = require('../db.js');
+
+/**
+ * A task belongs to an agent when its assigned_to matches the agent label.
+ */
+function taskBelongsToAgent(task, agentLabel) {
+    return !!task && task.assigned_to === agentLabel;
+}
+
+/**
+ * Deny agents access to tasks that are not assigned to their own label.
+ * Must run after authenticateAny so req.agent is populated.
+ */
+function requireOwnTask(req, res, next) {
+    if (req.user || !req.agent) {
+        return next();
+    }
+    const task = db.prepare('SELECT * FROM tasks WHERE id = ?').get(req.params.id);
+    if (!taskBelongsToAgent(task, req.agent.label)) {
+        return res.status(403).json({
+            success: false,
+            error: {
+                code: 'FORBIDDEN',
+                message: 'Agents may only access tasks assigned to them'
+            }
+        });
+    }
+    req.task = task;
+    next();
+}
 
 const router = express.Router();
 
@@ -112,7 +141,7 @@ router.get('/queue/:agentLabel', authenticateAny, (req, res) => {
 /**
  * GET /:id — single task with project name
  */
-router.get('/:id', authenticateAny, (req, res) => {
+router.get('/:id', authenticateAny, requireOwnTask, (req, res) => {
     try {
         const { id } = req.params;
 
@@ -152,7 +181,7 @@ router.get('/:id', authenticateAny, (req, res) => {
 /**
  * GET /:id/revisions — get task revision history from activity log
  */
-router.get('/:id/revisions', authenticateAny, (req, res) => {
+router.get('/:id/revisions', authenticateAny, requireOwnTask, (req, res) => {
     try {
         const { id } = req.params;
 
@@ -181,6 +210,8 @@ router.get('/:id/revisions', authenticateAny, (req, res) => {
 
 /**
  * POST /project/:projectId — create task
+ * Agents may create tasks, but only ones assigned to their own label
+ * (set in req.agent by the API-key lookup).
  */
 router.post('/project/:projectId', authenticateAny, (req, res) => {
     try {
@@ -195,6 +226,20 @@ router.post('/project/:projectId', authenticateAny, (req, res) => {
                     message: 'Title is required'
                 }
             });
+        }
+
+        // Agents cannot create tasks assigned to anyone else.
+        if (req.agent && !req.user) {
+            const effectiveAssignee = assigned_to || null;
+            if (effectiveAssignee !== req.agent.label) {
+                return res.status(403).json({
+                    success: false,
+                    error: {
+                        code: 'FORBIDDEN',
+                        message: 'Agents may only create tasks assigned to themselves'
+                    }
+                });
+            }
         }
 
         // Default values
@@ -249,8 +294,9 @@ router.post('/project/:projectId', authenticateAny, (req, res) => {
 
 /**
  * PATCH /:id — update task
+ * Agents may only update their own tasks (checked against assigned_to).
  */
-router.patch('/:id', authenticateAny, (req, res) => {
+router.patch('/:id', authenticateAny, requireOwnTask, (req, res) => {
     try {
         const { id } = req.params;
         const updates = req.body;
@@ -380,8 +426,9 @@ router.patch('/:id', authenticateAny, (req, res) => {
 
 /**
  * DELETE /:id — delete task
+ * Human-only: destructive, so agent API keys get 403.
  */
-router.delete('/:id', authenticateAny, (req, res) => {
+router.delete('/:id', authenticateAny, requireHumanForMutations, (req, res) => {
     try {
         const { id } = req.params;
 

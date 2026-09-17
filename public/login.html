@@ -174,8 +174,9 @@
 
                 const result = await response.json();
 
-                if (result.success && result.data.token) {
-                    localStorage.setItem('token', result.data.token);
+                if (result.success) {
+                    // The session JWT is set as an httpOnly cookie by the
+                    // server; nothing to store client-side.
                     window.location.href = '/';
                 } else {
                     showError(result.error?.message || 'Invalid username or password');

@@ -13,8 +13,8 @@ Tracking project state across humans and AI agents is painful. Different tools, 
 ## Features
 
 - 🎨 **Cyberpunk Web UI** — Neon aesthetics, keyboard shortcuts, smooth interactions
-- 🔐 **JWT Auth for Humans** — Secure token-based authentication
-- 🔑 **API Key Auth for Agents** — Simple key-based access for automation
+- 🔐 **Cookie-Based Sessions for Humans** — httpOnly JWT session cookie (30 days, sliding renewal), CSRF-protected
+- 🔑 **API Key Auth for Agents** — Scoped keys: agents can only touch tasks assigned to their own label; destructive operations are human-only
 - 📊 **Task Management** — Priorities (urgent/high/medium/low), statuses, assignments, due dates
 - 📜 **Activity Logging** — Complete audit trail of all actions
 - 💾 **SQLite Database** — Zero dependencies, portable, fast
@@ -85,13 +85,8 @@ curl -X POST http://localhost:3335/api/v1/keys \
 # Set your API key
 export DASHBOARD_API_KEY="pd_550e8400-e29b-41d4-a716-446655440000"
 
-# Create a project
-curl -X POST http://localhost:3335/api/v1/projects \
-  -H "X-API-Key: $DASHBOARD_API_KEY" \
-  -H "Content-Type: application/json" \
-  -d '{"name": "Website Redesign", "description": "Modernize the company website"}'
-
-# Create a task
+# Create a task assigned to this agent (agents may only create tasks
+# assigned to their own label, and may only update their own tasks)
 curl -X POST http://localhost:3335/api/v1/tasks/project/1 \
   -H "X-API-Key: $DASHBOARD_API_KEY" \
   -H "Content-Type: application/json" \
@@ -155,6 +150,22 @@ curl -H "X-API-Key: YOUR_KEY" -X PATCH -H "Content-Type: application/json" \
  http://localhost:3335/api/v1/tasks/1
 ```
 
+## Agent Permissions
+
+Agent API keys are scoped by the task's `assigned_to` label (the same label the
+key was created with):
+
+- ✅ Agents may read their own queue (`GET /api/v1/tasks/queue/<label>`), create
+  tasks assigned to their own label, update status/output/progress on their own
+  tasks, and post heartbeats.
+- ❌ Agents **cannot** create or delete projects, delete tasks, or create tasks
+  assigned to a different label.
+- ❌ Agents **cannot** read or modify a task whose `assigned_to` is not their
+  own label — attempts return `403 FORBIDDEN`.
+
+All destructive/structural operations (create/delete project, delete task,
+create/delete API keys) require a human session.
+
 ## API Reference
 
 For complete API documentation, see [docs/API.md](docs/API.md).
@@ -193,13 +204,22 @@ Environment variables in `.env`:
 
 | Variable | Description | Default | Required |
 |----------|-------------|---------|----------|
-| `JWT_SECRET` | Secret key for JWT token signing | - | ✅ Yes |
+| `JWT_SECRET` | Secret key for JWT token signing; server refuses to start without it | - | ✅ Yes |
 | `PORT` | HTTP server port | `3335` | No |
+| `TRUST_PROXY` | Hop count for `X-Forwarded-For` / `X-Forwarded-Proto` when behind a reverse proxy (e.g. Pangolin/Traefik). Leave unset with no proxy | `0` (none) | No |
+| `COOKIE_SECURE` | `Secure` flag on the session cookie. Keep `true` behind HTTPS; **plain-HTTP-only deployments must set `false`** or the login cookie is silently dropped and you can never log in | `true` | No |
 
-**Important:** Generate a strong `JWT_SECRET` for production:
+**Generate a strong `JWT_SECRET`:**
 ```bash
 node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
 ```
+
+> **TRUST_PROXY warning:** a too-permissive value lets clients spoof
+> `X-Forwarded-For` and bypass the login rate limit; a missing value behind a
+> proxy makes every request look like it comes from the proxy's IP, so all
+> users share one rate-limit bucket and Secure/CSRF origin checks misbehave.
+> Set `TRUST_PROXY=1` when a reverse proxy is in front, and leave it unset
+> otherwise.
 
 ## Docker
 
@@ -216,9 +236,13 @@ docker run -d \
   --name project-dashboard \
   -p 3335:3335 \
   -e JWT_SECRET=your-random-secret-key-here \
+  -e TRUST_PROXY=1 \
   -v $(pwd)/data:/app/data \
   project-dashboard
 ```
+
+If the container is served over plain HTTP (no TLS in front), add
+`-e COOKIE_SECURE=false`, or the browser will drop the login cookie.
 
 The database will persist in the `data/` volume.
 

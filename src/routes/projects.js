@@ -1,5 +1,5 @@
 const express = require('express');
-const { authenticateAny } = require('../middleware/auth.js');
+const { authenticateAny, requireHumanForMutations } = require('../middleware/auth.js');
 const { logActivity } = require('../middleware/logger.js');
 const db = require('../db.js');
 
@@ -91,8 +91,9 @@ router.get('/:id', authenticateAny, (req, res) => {
 
 /**
  * POST / — create project
+ * Human-only: projects are structural, so agent API keys get 403.
  */
-router.post('/', authenticateAny, (req, res) => {
+router.post('/', authenticateAny, requireHumanForMutations, (req, res) => {
     try {
         const { name, description, status } = req.body;
         
@@ -186,8 +187,9 @@ router.patch('/:id', authenticateAny, (req, res) => {
 
 /**
  * DELETE /:id — delete project (cascade deletes tasks)
+ * Human-only: destructive, so agent API keys get 403.
  */
-router.delete('/:id', authenticateAny, (req, res) => {
+router.delete('/:id', authenticateAny, requireHumanForMutations, (req, res) => {
     try {
         const { id } = req.params;
         
