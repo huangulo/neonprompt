@@ -129,6 +129,6 @@ app.use((req, res, next) => {
 app.use(express.static('public'));
 
 // Start Server
-server.listen(port, '0.0.0.0', () => {
+server.listen(port, process.env.HOST || '0.0.0.0', () => {
   console.log(`✅ NeonPrompt running at http://0.0.0.0:${port}`);
 });
